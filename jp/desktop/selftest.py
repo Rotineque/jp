@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import sys
 import threading
+import time
 import traceback
 
 from jp import DATA, SECRETS
@@ -67,18 +68,23 @@ def run() -> int:
         seen = {}
 
         def look():
+            started = time.monotonic()
             try:
+                seen["loaded"] = w.events.loaded.wait(120)   # the first WebView2 start on a PC can take most of a minute
+                seen["seconds"] = round(time.monotonic() - started)
                 for _ in range(60):
                     seen["text"] = w.evaluate_js("document.body.innerText") or ""
                     if "Anthropic API key" in seen["text"] or "Jobs" in seen["text"]:
                         break
                     threading.Event().wait(0.5)
+            except Exception as e:
+                seen["error"] = f"{type(e).__name__}: {e}"
             finally:
                 w.destroy()
 
         webview.start(look, gui="edgechromium", private_mode=True)
         need("Anthropic API key" in seen.get("text", "") or "Jobs" in seen.get("text", ""), f"the page did not draw: {seen}")
-        return "drew: " + seen["text"].split("\n\n")[0].replace("\n", " ")[:80]
+        return f"drew after {seen['seconds']} s: " + seen["text"].split("\n\n")[0].replace("\n", " ")[:80]
 
     for name, fn in (("imports", imports), ("seal", seal), ("pdf", pdf), ("notes", notes), ("window", window)):
         step(name, fn)
