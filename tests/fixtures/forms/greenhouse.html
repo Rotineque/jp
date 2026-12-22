@@ -1,0 +1,27 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Job Application for Transition Manager at Acme</title></head>
+<body>
+<!-- Shape of a Greenhouse hosted application (boards.greenhouse.io …#app), trimmed. -->
+<div id="app">
+<form id="application-form" action="/submitted" method="post">
+  <div class="field"><label for="first_name">First Name *</label><input type="text" id="first_name" name="first_name" required></div>
+  <div class="field"><label for="last_name">Last Name *</label><input type="text" id="last_name" name="last_name" required></div>
+  <div class="field"><label for="email">Email *</label><input type="text" id="email" name="email" required></div>
+  <div class="field"><label for="phone">Phone</label><input type="text" id="phone" name="phone"></div>
+  <div class="field"><label for="resume">Resume/CV *</label><input type="file" id="resume" name="resume"></div>
+  <div class="field"><label for="cover_letter">Cover Letter</label><input type="file" id="cover_letter" name="cover_letter"></div>
+  <div class="field"><label for="q_linkedin">LinkedIn Profile</label><input type="text" id="q_linkedin" name="q1"></div>
+  <div class="field"><label for="q_why">Why do you want to work at Acme? *</label><textarea id="q_why" name="q2" required></textarea></div>
+  <div class="field"><label for="q_auth">Are you legally authorized to work in the EU? *</label>
+    <select id="q_auth" name="q3" required><option></option><option>Yes</option><option>No</option></select></div>
+  <div class="field"><label for="q_sponsor">Will you now or in the future require sponsorship to work in the United States?</label>
+    <select id="q_sponsor" name="q4"><option></option><option>Yes</option><option>No</option></select></div>
+  <div class="field"><label for="q_salary">Expected salary *</label><input type="text" id="q_salary" name="q5" required></div>
+  <fieldset><legend>Gender (voluntary)</legend>
+    <label><input type="radio" name="gender" value="m"> Male</label><label><input type="radio" name="gender" value="f"> Female</label>
+    <label><input type="radio" name="gender" value="x"> Decline to self-identify</label></fieldset>
+  <button type="submit" id="submit_app">Submit Application</button>
+</form>
+</div>
+<script>document.getElementById('application-form').addEventListener('submit', () => { window.__submitted = true; });</script>
+</body></html>

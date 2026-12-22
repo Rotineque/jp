@@ -1,0 +1,24 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Acme - Implementation Manager</title></head>
+<body>
+<!-- Shape of a Lever apply page (jobs.lever.co/<co>/<id>/apply), trimmed: labels wrap the inputs. -->
+<form class="application-form" action="/apply" method="post">
+  <ul>
+    <li class="application-question"><label><div class="application-label">Resume/CV ✱</div>
+      <div class="application-field"><input type="file" name="resume"></div></label></li>
+    <li class="application-question"><label><div class="application-label">Full name ✱</div>
+      <div class="application-field"><input type="text" name="name" required></div></label></li>
+    <li class="application-question"><label><div class="application-label">Email ✱</div>
+      <div class="application-field"><input type="email" name="email" required></div></label></li>
+    <li class="application-question"><label><div class="application-label">Phone</div>
+      <div class="application-field"><input type="text" name="phone"></div></label></li>
+    <li class="application-question"><label><div class="application-label">Current location</div>
+      <div class="application-field"><input type="text" name="location"></div></label></li>
+    <li class="application-question"><label><div class="application-label">LinkedIn URL</div>
+      <div class="application-field"><input type="text" name="urls[LinkedIn]"></div></label></li>
+    <li class="application-question"><label><div class="application-label">Additional information</div>
+      <div class="application-field"><textarea name="comments" placeholder="Add a cover letter or anything else you want to share."></textarea></div></label></li>
+  </ul>
+  <button type="submit" class="template-btn-submit">Submit application</button>
+</form>
+</body></html>

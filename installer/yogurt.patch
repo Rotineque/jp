@@ -1,0 +1,847 @@
+diff --git a/app/e2e/share.spec.ts b/app/e2e/share.spec.ts
+index b683e8f4..79061f05 100644
+--- a/app/e2e/share.spec.ts
++++ b/app/e2e/share.spec.ts
+@@ -76,9 +76,11 @@ test('the menu copies the notes as text and HTML, the transcript, and Mac shortc
+     const feedbackBox = (await page.getByTestId('share-said').boundingBox())!
+     expect(feedbackBox.y).toBeGreaterThanOrEqual(shareBox.y + shareBox.height)
+     const c = await clip(app)
+-    expect(c.text).toContain('Launch plan\n• ')
+-    expect(c.text).toContain('• The site goes live on Tuesday')
+-    expect(c.text).toContain('  • The email goes out on Wednesday morning.')
++    // the plain text is the notes' Markdown, for the chat apps that read it (shared/exportNotes.ts)
++    expect(c.text).toContain('## Launch plan\n- ')
++    expect(c.text).toContain('- The site goes live on ')
++    expect(c.text).toContain('**Tuesday**')
++    expect(c.text).toContain('  - The email goes out on Wednesday morning.')
+     expect(c.html).toContain('<h2>Launch plan</h2>')
+     expect(c.html).toMatch(/<ul>.*<ul>.*<\/ul>.*<\/ul>/)
+     expect(c.html).toContain('<strong>Tuesday</strong>')
+diff --git a/app/native/yogurt-system/src/call.rs b/app/native/yogurt-system/src/call.rs
+index 8ebb7c4a..f58cdae3 100644
+--- a/app/native/yogurt-system/src/call.rs
++++ b/app/native/yogurt-system/src/call.rs
+@@ -10,6 +10,7 @@ pub enum Kind {
+     Zoom,
+     Teams,
+     Meet,
++    Discord,
+ }
+ 
+ pub fn kind(id: &str) -> Kind {
+@@ -18,6 +19,8 @@ pub fn kind(id: &str) -> Kind {
+         Kind::Zoom
+     } else if id.contains("teams") {
+         Kind::Teams
++    } else if id.contains("discord") {
++        Kind::Discord
+     } else {
+         Kind::Meet
+     }
+@@ -59,11 +62,123 @@ pub fn is_call_tree(tree: &Value) -> bool {
+     walk(tree)
+ }
+ 
++/// Whether an element has one of Discord's page classes. They are "name_hash" ("voiceUser_YUoOxm") and the hash
++/// changes with each Discord build, so only the name before the first underscore is matched.
++#[cfg_attr(not(windows), allow(dead_code))]
++fn has_class(n: &Value, name: &str) -> bool {
++    n.get("c").and_then(Value::as_array).is_some_and(|cs| cs.iter().filter_map(Value::as_str).any(|c| c.split('_').next() == Some(name)))
++}
++
++#[cfg_attr(not(windows), allow(dead_code))]
++fn kids(n: &Value) -> &[Value] {
++    n.get("k").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[])
++}
++
++#[cfg_attr(not(windows), allow(dead_code))]
++fn any_class(n: &Value, name: &str) -> bool {
++    has_class(n, name) || kids(n).iter().any(|k| any_class(k, name))
++}
++
++/// The part of Discord's window that says who is in the voice channel, or None when Discord is in no voice channel.
++/// Discord has one window for everything, so being in a call is told from the "Voice Connected" panel above the
++/// person's own name (class rtcConnectionStatusConnected). Only two pieces are copied out: that bottom panel (class
++/// panels), and the sidebar entry of the channel the person is connected to (the one whose row has class
++/// modeConnected) with the people listed under it. The chat, the direct messages and the other channels and servers
++/// never reach the JSON or the log. With another server or a direct message on screen the channel is not in the
++/// sidebar: the reading then has the panel alone, and nobody is named.
++///
++/// With the voice channel itself open on screen (its video grid or its chat), Discord marks its row modeSelected and
++/// not modeConnected (measured December 2026). A selected row is the connected channel only when the panel names it:
++/// the panel's link reads "channel / server" and the row's link "channel (voice channel), people…". Without that a
++/// voice channel that is only looked at, while voice is connected elsewhere, would give its people to the call.
++#[cfg_attr(not(windows), allow(dead_code))]
++pub fn discord_call(tree: &Value) -> Option<Value> {
++    fn prune(n: &Value, named: &[String]) -> Option<Value> {
++        if has_class(n, "panels") || kids(n).iter().any(|k| has_class(k, "modeConnected") || (has_class(k, "modeSelected") && row_named(k, named))) {
++            return Some(n.clone());
++        }
++        let kept: Vec<Value> = kids(n).iter().filter_map(|k| prune(k, named)).collect();
++        if kept.is_empty() {
++            return None;
++        }
++        // what is above them keeps its role and classes, never its words
++        let mut o = serde_json::Map::new();
++        for key in ["r", "c"] {
++            if let Some(v) = n.get(key) {
++                o.insert(key.into(), v.clone());
++            }
++        }
++        o.insert("k".into(), Value::Array(kept));
++        Some(Value::Object(o))
++    }
++    // a row marked connected is the channel: a selected one is looked at only when there is none
++    let named = if any_class(tree, "modeConnected") { Vec::new() } else { panel_channels(tree) };
++    prune(tree, &named).filter(|t| any_class(t, "rtcConnectionStatusConnected"))
++}
++
++/// What the voice panel may be calling the connected channel, when its server is the one on screen. The panel's link
++/// reads "channel / server", and either name can hold " / " itself, so each cut is tried: a cut counts only when the
++/// server's name is the one at the top of the sidebar (class guildDropdown). Another server's channel of the same
++/// name ("General" is everywhere) is then never taken for the call.
++#[cfg_attr(not(windows), allow(dead_code))]
++fn panel_channels(tree: &Value) -> Vec<String> {
++    fn text(n: &Value) -> Option<&str> {
++        n.get("t").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty())
++    }
++    fn links<'a>(n: &'a Value, inside: bool, out: &mut Vec<&'a str>) {
++        let inside = inside || has_class(n, "panels");
++        if inside && n.get("r").and_then(Value::as_str) == Some("link") {
++            out.extend(text(n));
++        }
++        for k in kids(n) {
++            links(k, inside, out);
++        }
++    }
++    fn servers<'a>(n: &'a Value, inside: bool, out: &mut Vec<&'a str>) {
++        let inside = inside || has_class(n, "guildDropdown");
++        if inside {
++            out.extend(text(n));
++        }
++        for k in kids(n) {
++            servers(k, inside, out);
++        }
++    }
++    let (mut said, mut shown) = (Vec::new(), Vec::new());
++    links(tree, false, &mut said);
++    servers(tree, false, &mut shown);
++    let mut out = Vec::new();
++    for t in said {
++        for (i, cut) in t.match_indices(" / ") {
++            let (channel, server) = (t[..i].trim(), t[i + cut.len()..].trim());
++            if !channel.is_empty() && shown.contains(&server) {
++                out.push(channel.to_string());
++            }
++        }
++    }
++    out
++}
++
++/// Whether a channel's row is one of these channels: its link's name is the channel's, then " (" and the kind
++#[cfg_attr(not(windows), allow(dead_code))]
++fn row_named(row: &Value, named: &[String]) -> bool {
++    fn link(n: &Value) -> Option<&str> {
++        if n.get("r").and_then(Value::as_str) == Some("link") {
++            if let Some(t) = n.get("t").and_then(Value::as_str) {
++                return Some(t);
++            }
++        }
++        kids(n).iter().find_map(link)
++    }
++    let Some(name) = link(row) else { return false };
++    named.iter().any(|c| name.strip_prefix(c.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with(" (")))
++}
++
+ /// Whether a window may hold the call: a browser only when its front tab is a Meet call, Zoom only a meeting, Teams
+-/// any window (its calendar and chat views look like the call's; is_call_tree tells them apart)
++/// any window (its calendar and chat views look like the call's; is_call_tree tells them apart), Discord any window
++/// (it has one; discord_call tells whether it is in a voice channel)
+ pub fn call_window(kind: Kind, title: &str) -> bool {
+     match kind {
+-        Kind::Teams => true,
++        Kind::Teams | Kind::Discord => true,
+         Kind::Zoom => title.starts_with("Zoom Meeting") || title.starts_with("Zoom Webinar") || title == "Meeting",
+         Kind::Meet => has_word(title, "meet"),
+     }
+@@ -130,6 +245,101 @@ mod tests {
+         assert_eq!(kind("zoom.exe"), Kind::Zoom);
+         assert_eq!(kind("ms-teams.exe"), Kind::Teams);
+         assert_eq!(kind("msedge.exe"), Kind::Meet);
++        assert_eq!(kind("discord.exe"), Kind::Discord);
++    }
++
++    /// Discord's window in short: a server's sidebar with two voice channels, the bottom panels, and the chat
++    fn discord(connected: bool, my_channel_shown: bool) -> Value {
++        let user = |name: &str| json!({ "r": "panel", "c": ["voiceUser_AbCd12"], "k": [{ "r": "label", "t": name }] });
++        let channel = |name: &str, mine: bool, users: Vec<Value>| json!({ "r": "list item", "c": ["containerDefault_Qw12er"], "k": [
++            { "r": "panel", "c": if mine { vec!["wrapper_Zx9", "modeConnected_Zx9"] } else { vec!["wrapper_Zx9"] }, "k": [{ "r": "link", "t": name }] },
++            { "r": "panel", "c": ["list_Lm3"], "k": users }
++        ] });
++        let mut panels = vec![json!({ "r": "label", "t": "Dana" })];
++        if connected {
++            panels.insert(0, json!({ "r": "panel", "c": ["rtcConnectionStatusConnected_Hj7", "rtcConnectionStatusLabel_Hj7"], "k": [{ "r": "label", "t": "Voice Connected" }] }));
++        }
++        json!({ "r": "frame", "t": "#general | Book Club - Discord", "k": [
++            { "r": "panel", "c": ["sidebar_Aa1"], "k": [
++                { "r": "list", "t": "Channels", "k": [
++                    { "r": "list item", "t": "general" },
++                    channel("Lounge", my_channel_shown, vec![user("Dana"), user("Ravi")]),
++                    channel("Quiet room", false, vec![user("Mina")])
++                ] },
++                { "r": "panel", "c": ["panels_Bb2"], "k": panels }
++            ] },
++            { "r": "panel", "c": ["chat_Cc3"], "k": [{ "r": "label", "t": "a message nobody else should see" }] }
++        ] })
++    }
++
++    #[test]
++    fn discord_is_a_call_only_while_voice_is_connected() {
++        assert!(discord_call(&discord(false, false)).is_none());
++        assert!(discord_call(&json!({})).is_none());
++        assert!(discord_call(&discord(true, true)).is_some());
++    }
++
++    #[test]
++    fn only_my_voice_channel_and_the_panel_leave_discord() {
++        let out = discord_call(&discord(true, true)).unwrap().to_string();
++        assert!(out.contains("Dana") && out.contains("Ravi") && out.contains("Voice Connected"));
++        // the chat, the other channels and the window's title stay behind
++        for kept_back in ["a message", "Mina", "Quiet room", "general", "Book Club"] {
++            assert!(!out.contains(kept_back), "{kept_back} was copied out");
++        }
++        // another server on screen: the panel alone, so nobody is named
++        let away = discord_call(&discord(true, false)).unwrap().to_string();
++        assert!(away.contains("Voice Connected") && !away.contains("Ravi") && !away.contains("Mina"));
++    }
++
++    /// Discord with a voice channel open on screen (its video grid or chat), as measured in December 2026: that row is
++    /// modeSelected and nothing is modeConnected. The panel's link names the connected channel and its server, the top
++    /// of the sidebar the server on screen, the row's link the channel and its people.
++    fn discord_open(panel_link: &str, server_shown: &str, row: &str) -> Value {
++        let user = |name: &str| json!({ "r": "panel", "c": ["voiceUser_AbCd12"], "k": [{ "r": "label", "t": name }] });
++        json!({ "r": "frame", "t": "Discord", "k": [
++            { "r": "panel", "c": ["sidebar_Aa1"], "k": [
++                { "r": "panel", "c": ["header_Hd4"], "k": [{ "r": "push button", "c": ["guildDropdown_Hd4"], "k": [{ "r": "label", "c": ["name_Hd4"], "k": [{ "r": "label", "t": server_shown }] }] }] },
++                { "r": "list", "t": "Channels", "k": [
++                    { "r": "list item", "c": ["containerDefault_Qw12er"], "k": [
++                        { "r": "panel", "c": ["wrapper_Zx9", "selectedChannel_Zx9", "modeSelected_Zx9"], "k": [{ "r": "link", "c": ["link_Zx9"], "t": row }] },
++                        { "r": "panel", "c": ["list_Lm3"], "k": [user("Dana"), user("Ravi")] }
++                    ] },
++                    { "r": "list item", "c": ["containerDefault_Qw12er"], "k": [
++                        { "r": "panel", "c": ["wrapper_Zx9"], "k": [{ "r": "link", "c": ["link_Zx9"], "t": "Quiet room (voice channel), Mina" }] },
++                        { "r": "panel", "c": ["list_Lm3"], "k": [user("Mina")] }
++                    ] }
++                ] },
++                { "r": "panel", "c": ["panels_Bb2"], "k": [
++                    { "r": "panel", "c": ["rtcConnectionStatusConnected_Hj7"], "k": [{ "r": "label", "t": "Voice Connected" }] },
++                    { "r": "link", "t": panel_link, "k": [{ "r": "label", "t": panel_link }] }
++                ] }
++            ] },
++            { "r": "panel", "c": ["chat_Cc3"], "k": [{ "r": "label", "t": "a message nobody else should see" }] }
++        ] })
++    }
++
++    #[test]
++    fn my_voice_channel_open_on_screen_is_still_the_call() {
++        let out = discord_call(&discord_open("Lounge / Book Club", "Book Club", "Lounge (voice channel), Dana, Ravi")).unwrap().to_string();
++        assert!(out.contains("Dana") && out.contains("Ravi") && !out.contains("Mina") && !out.contains("a message"));
++        // names with " / " in them: every cut is tried
++        let slashed = discord_call(&discord_open("Ops / Night / Book / Club", "Book / Club", "Ops / Night (voice channel), Dana, Ravi")).unwrap().to_string();
++        assert!(slashed.contains("Ravi"));
++    }
++
++    #[test]
++    fn a_voice_channel_only_looked_at_is_not_the_call() {
++        let nobody = |tree: Value| {
++            let out = discord_call(&tree).unwrap().to_string();
++            assert!(out.contains("Voice Connected") && !out.contains("Dana") && !out.contains("Ravi"), "{out}");
++        };
++        // connected to another channel of this server
++        nobody(discord_open("Quiet room 2 / Book Club", "Book Club", "Lounge (voice channel), Dana, Ravi"));
++        // a channel whose name only starts the same
++        nobody(discord_open("Lounge / Book Club", "Book Club", "Lounge 2 (voice channel), Dana, Ravi"));
++        // a channel of the same name on another server
++        nobody(discord_open("Lounge / Chess Club", "Book Club", "Lounge (voice channel), Dana, Ravi"));
+     }
+ 
+     #[test]
+diff --git a/app/native/yogurt-system/src/wincalls.rs b/app/native/yogurt-system/src/wincalls.rs
+index 03fcd58c..7fc4eedd 100644
+--- a/app/native/yogurt-system/src/wincalls.rs
++++ b/app/native/yogurt-system/src/wincalls.rs
+@@ -1,7 +1,8 @@
+ //! `yogurt-system call-watch MS ID...` on Windows: who is in a call and who is talking, as the call app shows it through
+ //! UI Automation, one JSON line per reading (the same shape as yogurt-mac's call-watch and Linux's calls.rs).
+ //! UI Automation needs no permission. Chromium (Meet in Chrome or Edge, and the new Teams, which is Edge's WebView2)
+-//! gives its page's elements with their DOM classes as ClassName; Zoom gives its own controls.
++//! gives its page's elements with their DOM classes as ClassName, and so does Discord (Electron); Zoom gives its own
++//! controls.
+ 
+ use std::io::Read;
+ use std::time::{Duration, Instant};
+@@ -16,7 +17,7 @@ use windows::Win32::UI::Accessibility::{
+     UIA_HelpTextPropertyId, UIA_NamePropertyId,
+ };
+ 
+-use crate::call::{call_window, is_call_tree, kind, look, now_ms, to_read, Kind, Look};
++use crate::call::{call_window, discord_call, is_call_tree, kind, look, now_ms, to_read, Kind, Look};
+ use crate::parse;
+ 
+ /// at most this many call windows of the app per reading
+@@ -202,7 +203,13 @@ fn read_once(u: &Uia, ids: &[String], last: &mut Option<u64>) -> Value {
+             continue;
+         }
+         let k = kind(&id);
+-        let Some(tree) = u.tree(hwnd) else { continue };
++        let Some(mut tree) = u.tree(hwnd) else { continue };
++        // Discord has one window for its chats and its voice channels: it is a call only while voice is connected, and
++        // only the voice channel's people and the panel under them are sent (call::discord_call)
++        if k == Kind::Discord {
++            let Some(voice) = discord_call(&tree) else { continue };
++            tree = voice;
++        }
+         // Teams's calendar and chat windows look like the call's: only a window with call controls is sent, so their
+         // text never reaches the JSON or the log. Teams has one call window: once found, it is the one read.
+         if k == Kind::Teams {
+@@ -213,7 +220,7 @@ fn read_once(u: &Uia, ids: &[String], last: &mut Option<u64>) -> Value {
+         }
+         app = Some(id.clone());
+         windows.push(json!({ "title": title, "tree": tree }));
+-        if k == Kind::Teams {
++        if k == Kind::Teams || k == Kind::Discord {
+             break;
+         }
+     }
+diff --git a/app/src/main/callNames/index.ts b/app/src/main/callNames/index.ts
+index cba3db2c..e18d1ba4 100644
+--- a/app/src/main/callNames/index.ts
++++ b/app/src/main/callNames/index.ts
+@@ -22,11 +22,13 @@ export type Watch = (ids: string[], onLine: (l: WatchLine) => void, pids?: numbe
+ 
+ /** the call apps that can be read, by the name meeting detection gives them (detect.ts), and the kind of window each
+  * has. A Mac's ids are bundle ids; Linux's are program names or Flatpak app ids; Windows's are program file names,
+- * lowercased (detect.ts). Webex's Windows window isn't read yet: its lines stay Them there. */
++ * lowercased (detect.ts). Webex's Windows window isn't read yet: its lines stay Them there. Discord's voice channels
++ * are read on Windows only (parse.ts readDiscord), so it has no Mac or Linux id here. */
+ const APPS: Record<string, { kind: CallKind; ids: string[] }> = {
+   Zoom: { kind: 'zoom', ids: ['us.zoom.xos', 'zoom', 'us.zoom.Zoom', 'zoom.exe'] },
+   Teams: { kind: 'teams', ids: ['com.microsoft.teams2', 'com.microsoft.teams', 'teams-for-linux', 'com.github.IsmaelMartinez.teams_for_linux', 'ms-teams.exe', 'teams.exe'] },
+   Webex: { kind: 'webex', ids: ['Cisco-Systems.Spark', 'com.cisco.webexmeetingsapp'] },
++  Discord: { kind: 'discord', ids: ['discord.exe'] },
+   Chrome: { kind: 'meet', ids: ['com.google.Chrome', 'chrome', 'google-chrome', 'chrome.exe'] },
+   Arc: { kind: 'meet', ids: ['company.thebrowser.Browser', 'arc.exe'] },
+   Ardia: { kind: 'meet', ids: ['com.ardia.browser'] },
+diff --git a/app/src/main/callNames/parse.ts b/app/src/main/callNames/parse.ts
+index 61ce05ec..be21e001 100644
+--- a/app/src/main/callNames/parse.ts
++++ b/app/src/main/callNames/parse.ts
+@@ -10,7 +10,7 @@ import { speakerName } from '../speakerName'
+ /** one element of the tree as the helper copies it: role, subrole, description, title, value, identifier, DOM classes, size */
+ export type AxNode = { r: string; s?: string; d?: string; t?: string; v?: string; i?: string; c?: string[]; w?: number; h?: number; k?: AxNode[] }
+ export type AxWindow = { title?: string; id?: string; tree: AxNode; minimized?: boolean }
+-export type CallKind = 'zoom' | 'teams' | 'meet' | 'webex'
++export type CallKind = 'zoom' | 'teams' | 'meet' | 'webex' | 'discord'
+ /** byMute: `speaking` is only the one other person not muted (Teams meetings mark nobody), not a mark of the app */
+ export type CallReading = { speaking: string[]; participants: string[]; me: string | null; byMute?: boolean }
+ 
+@@ -203,6 +203,8 @@ const MEET_WORDS = new Set(['meet', 'reframe', 'captions', 'chat', 'people', 'ac
+ const MEET_CHAT = /\b(chat|messages?)\b/i
+ /** the window and the page carry the meeting's name ("Weekly chat"): only what's inside them is checked for the chat panel */
+ const MEET_PAGE = new Set(['AXWindow', 'AXWebArea', 'frame', 'document web', 'window'])
++/** the page's own address, which the browser writes over the call (seen in Chrome, December 2026: "meet.google.com" was given lines) */
++const MEET_HOST = /^(?:[\w-]+\.)*google\.com$/i
+ /** lowercase words that sit inside real names: Ana María de la Cruz, Ludwig van Beethoven */
+ const PARTICLES = new Set(['de', 'del', 'della', 'der', 'den', 'di', 'da', 'das', 'do', 'dos', 'du', 'la', 'le', 'van', 'von', 'ter', 'ten', 'y', 'e', 'bin', 'binti', 'al', 'el', 'ibn', 'zu'])
+ 
+@@ -215,7 +217,7 @@ const PARTICLES = new Set(['de', 'del', 'della', 'der', 'den', 'di', 'da', 'das'
+  */
+ function meetName(text: string): string | null {
+   const name = text.normalize('NFKC').replace(/\s*\((presenting|presentation|you)[^)]*\)\s*$/i, '').trim()
+-  if (name.length < 2 || name.length > 60 || !/\p{L}/u.test(name) || NOT_A_NAME.test(name)) return null
++  if (name.length < 2 || name.length > 60 || !/\p{L}/u.test(name) || NOT_A_NAME.test(name) || MEET_HOST.test(name)) return null
+   if (/\d|[?!…:/⌘]|\.\.|\s[-–—|]\s/.test(name) || MEET_WORDS.has(low(name))) return null
+   const words = name.split(/\s+/)
+   // "Jr." and initials end with a period; a sentence does
+@@ -549,9 +551,79 @@ function readWebex(windows: AxWindow[]): CallReading {
+   return { speaking: uniq(speaking), participants: uniq(participants), me }
+ }
+ 
++// ---- Discord voice channels (desktop app on Windows) ----
++// Measured on Discord's desktop app (Windows, November 2026) through UI Automation, which carries the page's classes.
++// Each is "name_hash" ("voiceUser_YUoOxm") and the hash changes with Discord's builds, so only the name is matched.
++// - The bottom of the sidebar shows "Voice Connected" (class rtcConnectionStatusConnected) while the person is in a
++//   voice channel. Without it nothing is read.
++// - The sidebar lists every voice channel of the server on screen with its people under it. The channel the person is
++//   connected to is the one whose row has class modeConnected: only its people are the call. Its parent holds the row
++//   and the list of people (each a voiceUser, the name a text inside the element with class username).
++// - The person talking has class usernameSpeaking on that name element, and it moves with the green ring.
++// - The person's own name is the title of the account button under the panel. Their server nickname can differ: then
++//   "me" is not known, and the name in Settings has to match for their own mark to be left out (attribute.ts).
++// - With the voice channel itself open on screen (its video grid or its chat), its row is modeSelected and nothing is
++//   modeConnected (measured December 2026). A selected row is the connected channel only when the panel names it: the
++//   link in the panel reads "channel / server" and the row's link "channel (voice channel), people…". The helper sends
++//   such a row only when that server is also the one on screen (call.rs), so a channel of the same name elsewhere, only
++//   looked at, is never the call.
++// With another server or a direct message on screen, the connected channel is not in the sidebar: nobody is read and
++// the other side stays Them. Two connected rows at once, or a person whose name can't be read, read as nothing too:
++// a call with someone missing must never look like a call of two.
++const discordClass = (n: AxNode, name: string) => !!n.c?.some((c) => c === name || c.startsWith(`${name}_`))
++const firstText = (n: AxNode): string | undefined => {
++  let text: string | undefined
++  walk(n, (x) => { if (!text && STATIC_TEXT.has(x.r)) text = x.v ?? x.t })
++  return text
++}
++/** Discord names are free text (emoji, tags, symbols), and this element holds nothing but the name */
++const discordName = (raw: string | undefined): string | null => {
++  const name = (raw ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim()
++  return name.length >= 1 && name.length <= 60 && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(name) ? name : null
++}
++
++function readDiscord(windows: AxWindow[]): CallReading {
++  const none: CallReading = { speaking: [], participants: [], me: null }
++  for (const w of windows) {
++    let connected = false, account: string | null = null
++    const marked: AxNode[] = [], selected: Array<{ row: AxNode; entry: AxNode }> = [], said: string[] = []
++    walk(w.tree, (n, up) => {
++      if (discordClass(n, 'rtcConnectionStatusConnected')) connected = true
++      if (discordClass(n, 'modeConnected') && up.length) marked.push(up.at(-1)!)
++      if (discordClass(n, 'modeSelected') && up.length) selected.push({ row: n, entry: up.at(-1)! })
++      if (n.r === 'link' && n.t && up.some((a) => discordClass(a, 'panels'))) said.push(n.t)
++      if (!account && discordClass(n, 'title') && up.some((a) => discordClass(a, 'accountPopoutButtonWrapper'))) account = discordName(firstText(n))
++    })
++    // a row marked connected is the channel; with none, the selected row the panel names
++    const named = said.flatMap((t) => [...t.matchAll(/ \/ /g)].map((m) => t.slice(0, m.index).trim())).filter(Boolean)
++    const rowName = (row: AxNode) => { let t: string | undefined; walk(row, (x) => { if (!t && x.r === 'link' && x.t) t = x.t }); return t }
++    const channels = marked.length ? marked : selected.filter(({ row }) => { const t = rowName(row); return !!t && named.some((c) => t === c || t.startsWith(`${c} (`)) }).map((s) => s.entry)
++    if (!connected || channels.length !== 1) continue
++    const speaking: string[] = [], participants: string[] = []
++    let unread = false
++    walk(channels[0], (n) => {
++      if (!discordClass(n, 'voiceUser')) return
++      let label: AxNode | undefined, talking = false
++      walk(n, (x) => {
++        if (discordClass(x, 'usernameSpeaking')) talking = true
++        if (!label && (discordClass(x, 'username') || discordClass(x, 'usernameSpeaking'))) label = x
++      })
++      const name = label ? discordName(firstText(label)) : null
++      if (!name) { unread = true; return }
++      participants.push(name)
++      if (talking) speaking.push(name)
++    })
++    if (unread || !participants.length) continue
++    const people = uniq(participants)
++    const me = account ? people.find((p) => low(p) === low(account!)) ?? null : null
++    return { speaking: uniq(speaking), participants: people, me }
++  }
++  return none
++}
++
+ /** What the call app shows right now */
+ export function readCall(kind: CallKind, windows: AxWindow[], o: { talkingClasses?: string[]; /** the person's own names (Settings, the computer's): they tell my own Teams tile in any language */ myNames?: string[] } = {}): CallReading {
+-  return kind === 'zoom' ? readZoom(windows, o.myNames) : kind === 'meet' ? readMeet(windows, o) : kind === 'webex' ? readWebex(windows) : readTeams(windows, o.myNames)
++  return kind === 'zoom' ? readZoom(windows, o.myNames) : kind === 'meet' ? readMeet(windows, o) : kind === 'webex' ? readWebex(windows) : kind === 'discord' ? readDiscord(windows) : readTeams(windows, o.myNames)
+ }
+ 
+ /**
+diff --git a/app/src/main/share.ts b/app/src/main/share.ts
+index 55dce25d..5798f508 100644
+--- a/app/src/main/share.ts
++++ b/app/src/main/share.ts
+@@ -35,7 +35,7 @@ export function hookShare(d: { store: Pick<Store, 'meeting' | 'notes' | 'segment
+     if (typeof id !== 'string' || (what !== 'notes' && what !== 'transcript')) return 'nothing'
+     const notes = what === 'notes' ? notesOf(d.store, id, side) : null
+     const data = notes
+-      ? toClipboard(notes.md, notes.summary && d.includeRecordingCredit())
++      ? toClipboard(notes.md, notes.summary && d.includeRecordingCredit(), { chat: true })
+       : transcriptClipboard(d.store.segments(id))
+     if (!data.text.trim()) return 'nothing'
+     try {
+diff --git a/app/src/main/voices/assign.ts b/app/src/main/voices/assign.ts
+index 3aa2af90..c80aa8d6 100644
+--- a/app/src/main/voices/assign.ts
++++ b/app/src/main/voices/assign.ts
+@@ -10,6 +10,8 @@ import type { VoiceTurn } from './run'
+  * person, so the call app's names carry over to that voice's unnamed lines. A wrong name is worse than none, so a
+  * voice with two names in it stays a number. Any other voice is "Speaker N", numbered after those already used, the
+  * one heard most first. A recording with one voice and nothing named stays as it is: there is no one to tell apart.
++ *
++ * A call whose app named people (carry) gets names only, by the same rule, and no numbers: its other lines stay Them.
+  */
+ 
+ export type NamedLine = { id: number; startMs: number; endMs: number; speaker: string | null }
+@@ -51,7 +53,8 @@ export function voiceOfLines(lines: NamedLine[], turns: VoiceTurn[]): Map<number
+ 
+ /** The names to give the lines that have none: [{ id, speaker }] */
+ export function nameVoices(lines: NamedLine[], turns: VoiceTurn[], voices: number, o: { /** a line with no name yet (the mic's lines in a room: as recorded) */ open?: (speaker: string | null) => boolean
+-  /** a meeting told apart before: only lines with no name get one, the one most of their voice's named lines have. No new numbers, nothing renamed */ fill?: boolean } = {}): Array<{ id: number; speaker: string }> {
++  /** a meeting told apart before: only lines with no name get one, the one most of their voice's named lines have. No new numbers, nothing renamed */ fill?: boolean
++  /** a call whose app named people for part of it (its window was out of sight for the rest): a voice that is surely one of those people gives its unnamed lines that name. No numbers: on call audio one voice can sound like two, and a number beside the real names is worse than Them */ carry?: boolean } = {}): Array<{ id: number; speaker: string }> {
+   const blank = o.open ?? unnamed
+   const voiceOf = voiceOfLines(lines, turns)
+   const open = lines.filter(l => blank(l.speaker) && voiceOf.get(l.id) != null)
+@@ -63,6 +66,8 @@ export function nameVoices(lines: NamedLine[], turns: VoiceTurn[], voices: numbe
+     const v = voiceOf.get(l.id)
+     if (v == null || blank(l.speaker)) continue
+     const m = said.get(v) ?? new Map<string, number>()
++    // carrying the call app's names: a number from an older pass is not a name to spread
++    if (o.carry && LABEL.test(l.speaker!)) continue
+     m.set(l.speaker!, (m.get(l.speaker!) ?? 0) + 1)
+     said.set(v, m)
+   }
+@@ -76,6 +81,6 @@ export function nameVoices(lines: NamedLine[], turns: VoiceTurn[], voices: numbe
+   // after the numbers that stand (a meeting recorded on); numbers being given again don't count
+   let next = Math.max(0, ...lines.map(l => (blank(l.speaker) ? 0 : Number(LABEL.exec(l.speaker ?? '')?.[1] ?? 0)))) + 1
+   // voices come numbered by how much they are heard (cluster.ts), so Speaker 1 is the one heard most
+-  if (!o.fill) for (const v of left.sort((a, b) => a - b)) nameOf.set(v, `Speaker ${next++}`)
++  if (!o.fill && !o.carry) for (const v of left.sort((a, b) => a - b)) nameOf.set(v, `Speaker ${next++}`)
+   return open.flatMap(l => { const speaker = nameOf.get(voiceOf.get(l.id)!); return speaker ? [{ id: l.id, speaker }] : [] })
+ }
+diff --git a/app/src/main/voices/index.ts b/app/src/main/voices/index.ts
+index 6000e547..e6b09cca 100644
+--- a/app/src/main/voices/index.ts
++++ b/app/src/main/voices/index.ts
+@@ -7,7 +7,8 @@ import type { VoicesRequest } from './worker'
+ /**
+  * Who said what, told apart by voice once a meeting is over. Runs after the transcript is final and the call app's
+  * names are in, before the summary is written (the summary uses the names, and a summarised meeting may have its
+- * audio removed). Only lines with no name yet get one (assign.ts), so the call app's names always stand.
++ * audio removed). Only lines with no name yet get one (assign.ts), so the call app's names always stand. On a call the
++ * app named people on, the lines it left without a name get one of those names by voice, never a number.
+  *
+  * On a call it is the other side that is told apart, and the mic is always the person. A room heard on one microphone
+  * (nothing from a call, shared/micVoice.ts inRoom) is told apart on the mic's track instead: with two or more voices
+@@ -72,8 +73,10 @@ export function hookVoices(p: {
+     // told apart by an older pass: only the lines it left with no name are filled in. Nothing that has a name changes
+     const fill = (p.passed?.version(id) ?? VOICES_VERSION) < VOICES_VERSION
+     const lines = all.filter(s => s.track === track)
+-    // a call whose app names people is left to those names: on call audio one voice can sound like two, and a number
+-    // beside the real names (the same person as Speaker 1 and Speaker 2) is worse than no name
++    // a call whose app names people gets no numbers: on call audio one voice can sound like two, and a number beside
++    // the real names (the same person as Speaker 1 and Speaker 2) is worse than no name. Its lines with no name (the
++    // app's window was out of sight: Discord with another chat on screen) get the name their voice's named lines
++    // have, where that is sure (assign.ts carry), and stay Them otherwise.
+     const named = !room && lines.some(s => !unnamed(s.speaker) && !LABEL.test(s.speaker!))
+     return { room, track, open: room ? micBlank : unnamed, fill, named, lines }
+   }
+@@ -82,7 +85,7 @@ export function hookVoices(p: {
+     const m = p.store.meeting(id)
+     if (!m || m.state === 'recording') return false
+     const side = sideOf(id)
+-    return !side.named && side.lines.some(s => side.open(s.speaker))
++    return side.lines.some(s => side.open(s.speaker))
+   }
+ 
+   const pass = async (id: string, signal: AbortSignal) => {
+@@ -101,8 +104,8 @@ export function hookVoices(p: {
+     signal.throwIfAborted()
+     // read again: the call app's names may have come while this ran, and they stand
+     const now = sideOf(id), lines = now.lines
+-    if (p.store.meeting(id)?.state === 'recording' || now.track !== track || now.named) return
+-    const named = nameVoices(lines, turns, voices, { open: now.open, fill: now.fill })
++    if (p.store.meeting(id)?.state === 'recording' || now.track !== track) return
++    const named = nameVoices(lines, turns, voices, { open: now.open, fill: now.fill && !now.named, carry: now.named })
+     if (named.length) {
+       p.store.setSegmentSpeakers(named)
+       for (const name of new Set(named.map(n => n.speaker))) p.store.speakerOrder(id, name)
+@@ -112,7 +115,7 @@ export function hookVoices(p: {
+     p.passed?.add(id, VOICES_VERSION)
+     p.early?.done(id)
+     const total = (windows?.embedded ?? 0) + (windows?.known ?? 0)
+-    log(`voices: ${voices} told apart in ${Math.round((Date.now() - started) / 1000)} s, ${named.length} of ${lines.length} lines of ${room ? 'the microphone (a room)' : 'the other side'} named${short && voices >= 2 ? `; short lines: ${short.byVoice} by their own voice, ${short.byNeighbour} by the line next to them` : ''}${now.fill ? ' (told apart before: only lines with no name were filled in)' : ''}${pre && total ? `; ${pre.early} of ${total} windows were listened to while the meeting was recorded, ${windows?.embedded ?? 0} read from the recording now` : ''}`)
++    log(`voices: ${voices} told apart in ${Math.round((Date.now() - started) / 1000)} s, ${named.length} of ${lines.length} lines of ${room ? 'the microphone (a room)' : 'the other side'} named${short && voices >= 2 ? `; short lines: ${short.byVoice} by their own voice, ${short.byNeighbour} by the line next to them` : ''}${now.named ? ' (the call app named people: only its names were carried over, by voice)' : now.fill ? ' (told apart before: only lines with no name were filled in)' : ''}${pre && total ? `; ${pre.early} of ${total} windows were listened to while the meeting was recorded, ${windows?.embedded ?? 0} read from the recording now` : ''}`)
+   }
+ 
+   /** tells the voices of a finished meeting apart (once at a time); resolves when its lines have their names, or it gave up. Never rejects */
+diff --git a/app/src/renderer/src/components/Editor.tsx b/app/src/renderer/src/components/Editor.tsx
+index c6cf7e54..ef5483ef 100644
+--- a/app/src/renderer/src/components/Editor.tsx
++++ b/app/src/renderer/src/components/Editor.tsx
+@@ -3,7 +3,8 @@ import { EditorContent, useEditor } from '@tiptap/react'
+ import { Mark } from '@tiptap/core'
+ import StarterKit from '@tiptap/starter-kit'
+ import Placeholder from '@tiptap/extension-placeholder'
+-import { docToMd, mdToDoc } from '../../../shared/markdown'
++import { docToMd, mdToDoc, type PMNode } from '../../../shared/markdown'
++import { selectionChatText } from '../../../shared/exportNotes'
+ import { citationTargetIndex } from '../../../shared/citations'
+ import { EditorToolbar } from './EditorToolbar'
+ import { inkKey, StreamingInk } from '../streamingInk'
+@@ -58,7 +59,11 @@ export function Editor(p: {
+     content: mdToDoc(p.markdown, { streaming: p.streaming }),
+     editable: p.editable ?? true,
+     shouldRerenderOnTransaction: false,
+-    editorProps: { attributes: {
++    editorProps: {
++      // a selection copied out of the notes carries Markdown as its plain text, so a chat app (Discord) shows the
++      // headings, bullets and bold; the editor's own plain text put a blank line between every block and dropped them
++      clipboardTextSerializer: (slice) => selectionChatText(slice.content.toJSON() as PMNode[] | null) ?? slice.content.textBetween(0, slice.content.size, '\n\n'),
++      attributes: {
+       // notes are in the meeting's language, not the interface's: English notes read left to right in Arabic Yogurt
+       dir: 'auto', 'data-testid': p.testId, class: `note-prose outline-none ${p.className ?? ''}`, spellcheck: 'true',
+       role: 'textbox', 'aria-label': p.label, 'aria-multiline': 'true', 'aria-readonly': String(p.editable === false),
+diff --git a/app/src/shared/exportNotes.ts b/app/src/shared/exportNotes.ts
+index 259284f1..ccdebe74 100644
+--- a/app/src/shared/exportNotes.ts
++++ b/app/src/shared/exportNotes.ts
+@@ -51,6 +51,32 @@ function docText(doc: PMNode): string {
+ /** Notes as plain text: bullets as •, headings on their own lines, bold and the person's marks left as plain words */
+ export const toPlainText = (md: string): string => docText(mdToDoc(md))
+ 
++// ---------- Markdown as the plain text ----------
++// A chat app (Discord, Slack) takes the clipboard's plain text and reads Markdown in it. Plain words lose the headings,
++// the bullets and the bold there, and a selection copied out of the editor came with blank lines between every block.
++// So the notes' plain text is their Markdown: "## " headings, "- " bullets nested by two spaces, **bold**, one line
++// each and no blank ones. Places that take the HTML (Gmail, Docs) are not touched by this.
++
++/** the document as it travels: the person's-own marks are Yogurt's, and only web and mail links are links */
++function travelling(n: PMNode): PMNode {
++  const marks = n.marks?.filter((m) => m.type !== 'mine' && (m.type !== 'link' || (safeHref(m.attrs.href) && m.attrs.href !== n.text)))
++  return { ...n, ...(marks ? { marks } : {}), ...(n.content ? { content: n.content.map(travelling) } : {}) }
++}
++const docChatText = (doc: PMNode): string => docToMd(travelling(doc)).replace(/\s+$/, '')
++
++/** Notes as Markdown for a chat app, from their saved Markdown */
++export const toChatText = (md: string): string => docChatText(mdToDoc(md))
++
++/**
++ * The plain text of a selection copied out of the notes editor: its blocks as the editor has them (cut open at both
++ * ends). Null for a selection inside one paragraph, heading or bullet: those are just their words.
++ */
++export function selectionChatText(blocks: PMNode[] | null | undefined): string | null {
++  const lines = (n: PMNode): number => (n.type === 'paragraph' || n.type === 'heading' ? 1 : (n.content ?? []).reduce((sum, k) => sum + lines(k), 0))
++  if (!blocks?.length || blocks.reduce((sum, b) => sum + lines(b), 0) < 2) return null
++  return docChatText({ type: 'doc', content: blocks })
++}
++
+ // ---------- HTML ----------
+ 
+ const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+@@ -93,10 +119,11 @@ function docHtml(doc: PMNode): string {
+ const recordedWith = (app: string) => t('Recorded with {app}', { app })
+ const siteName = new URL(projectWebsite).hostname
+ 
+-/** What goes on the clipboard for these notes: both formats, so the place pasted into takes the one it likes */
+-export function toClipboard(md: string, includeCredit = false): { text: string; html: string } {
++/** What goes on the clipboard for these notes: both formats, so the place pasted into takes the one it likes.
++ * chat: the plain text is Markdown, for the chat apps that read it (see above) */
++export function toClipboard(md: string, includeCredit = false, o: { chat?: boolean } = {}): { text: string; html: string } {
+   const doc = mdToDoc(md)
+-  const text = docText(doc), html = docHtml(doc)
++  const text = o.chat ? docChatText(doc) : docText(doc), html = docHtml(doc)
+   if (!includeCredit || !text.trim()) return { text, html }
+   const link = `<a href="${projectWebsite}" style="color:inherit">Yogurt</a>`
+   return {
+diff --git a/app/test/callNames.test.ts b/app/test/callNames.test.ts
+index 13c5616b..f7c11ac5 100644
+--- a/app/test/callNames.test.ts
++++ b/app/test/callNames.test.ts
+@@ -101,6 +101,101 @@ describe('watchIds: only the call app the meeting is in', () => {
+     // Dia (The Browser Company, Chromium) too (#131)
+     expect(watchIds('Dia')).toEqual(['company.thebrowser.dia'])
+     expect(watchIds(null)).toContain('company.thebrowser.dia')
++    // Discord's voice channels are read on Windows only
++    expect(watchIds('Discord')).toEqual(['discord.exe'])
++  })
++})
++
++/**
++ * Discord's window as UI Automation gives it (Windows): the sidebar lists the server's voice channels with their people,
++ * the row of the one I am connected to has class modeConnected, the name of whoever talks has usernameSpeaking, and the
++ * panel under them says "Voice Connected". Each class ends in a hash that changes with Discord's builds.
++ */
++const discordUser = (name: string, talking = false): AxNode => ({ r: 'panel', c: ['voiceUser_Kp3xQz', 'clickable_Kp3xQz', 'userSmall_Kp3xQz'], k: [
++  { r: 'push button', c: ['focusTarget_Kp3xQz'], t: name },
++  { r: 'panel', c: ['container_Kp3xQz'], k: [
++    { r: 'panel', c: ['usernameContainer_Kp3xQz'], k: [{ r: 'panel', c: ['usernameFont_Kp3xQz', 'body-sm/medium_Tw9', 'username_Kp3xQz', ...(talking ? ['usernameSpeaking_Kp3xQz'] : [])], k: [{ r: 'label', t: name }] }] },
++    { r: 'panel', c: ['chipletParent_Kp3xQz'], k: [{ r: 'label', t: 'Server Tag: BOOK' }] },
++  ] },
++  { r: 'panel', c: ['hiddenVisually_Hv1'], k: [{ r: 'label', t: 'Playing Chess' }] },
++] })
++const discordChannel = (name: string, people: AxNode[], connected = false, /** the channel is the one open on screen: selected, and not marked connected even when it is */ open = false): AxNode => ({ r: 'list item', c: ['containerDefault_Vc7m2a'], k: [
++  { r: 'panel', c: ['iconVisibility_Vc7m2a', 'wrapper_Vc7m2a', ...(open ? ['selectedChannel_Vc7m2a', 'modeSelected_Vc7m2a'] : connected ? ['selectedChannel_Vc7m2a', 'modeConnected_Vc7m2a'] : [])], k: [
++    { r: 'link', c: ['link_Vc7m2a'], t: `${name} (voice channel)`, k: [{ r: 'panel', c: ['hiddenVisually_Hv1'], k: [{ r: 'label', t: 'Open Chat' }] }] },
++  ] },
++  { r: 'panel', c: ['list_Ls4', 'listDefault_Ls4'], k: people.map((p): AxNode => ({ r: 'panel', c: ['draggable_Ls4'], k: [p] })) },
++] })
++const discordWindows = (o: { channels: AxNode[]; connected?: boolean; account?: string }): WatchLine['windows'] => [{ title: '#general | Book Club - Discord', tree: { r: 'frame', k: [
++  { r: 'panel', c: ['sidebar_Sb1', 'theme-dark'], k: [
++    { r: 'list', t: 'Channels', c: ['content_Sb1'], k: [{ r: 'list item', c: ['containerDefault_Vc7m2a'], t: 'Text' }, ...o.channels] },
++    { r: 'panel', c: ['panels_Pn5'], t: 'User status and settings', k: [
++      ...(o.connected === false ? [] : [{ r: 'panel', c: ['wrapper_Pn5'], k: [
++        { r: 'push button', t: 'Voice Details Voice Connected', k: [{ r: 'panel', c: ['rtcConnectionStatusConnected_Rt8', 'rtcConnectionStatusLabel_Rt8'], k: [{ r: 'label', t: 'Voice Connected' }] }] },
++        { r: 'link', t: 'Lounge / Book Club' },
++      ] } as AxNode]),
++      { r: 'panel', c: ['container_Pn5', 'containerRtcOpened_Pn5'], k: [{ r: 'panel', c: ['accountPopoutButtonWrapper_Ac2'], k: [
++        { r: 'push button', c: ['accountPopoutButton_Ac2'], t: 'Manage profile and status' },
++        { r: 'panel', c: ['body-md/medium_Tw9', 'title_Ac2'], k: [{ r: 'label', t: o.account ?? 'Alex' }] },
++        { r: 'panel', c: ['body-xs/medium_Tw9', 'subtext_Ac2'], k: [{ r: 'label', t: 'alex.morgan' }, { r: 'label', t: 'Online' }] },
++      ] }] },
++    ] },
++  ] },
++  { r: 'panel', c: ['chat_Ch6'], k: [{ r: 'label', t: 'Mina' }, { r: 'label', t: 'see you at eight' }] },
++] } }]
++
++describe('Discord voice channels (Windows)', () => {
++  const lounge = (talking?: string) => discordChannel('Lounge', ['Alex', 'Dana Smith', 'ravi_k 🎧'].map((p) => discordUser(p, p === talking)), true)
++  const quiet = discordChannel('Quiet room', [discordUser('Mina', true), discordUser('Omar Haddad')])
++
++  it('reads the people of the voice channel I am connected to, who is talking, and me; other voice channels of the server are not the call', () => {
++    expect(readCall('discord', discordWindows({ channels: [quiet, lounge('Dana Smith')] })!)).toEqual({ speaking: ['Dana Smith'], participants: ['Alex', 'Dana Smith', 'ravi_k 🎧'], me: 'Alex' })
++    expect(readCall('discord', discordWindows({ channels: [quiet, lounge()] })!)).toEqual({ speaking: [], participants: ['Alex', 'Dana Smith', 'ravi_k 🎧'], me: 'Alex' })
++  })
++
++  it('matches the class names without their hash, which changes with Discord\'s builds', () => {
++    const rehash = (n: AxNode): AxNode => ({ ...n, c: n.c?.map((c) => c.replace(/_.*$/, '_n3wH4sh')), k: n.k?.map(rehash) })
++    const windows = discordWindows({ channels: [quiet, lounge('ravi_k 🎧')] })!.map((w) => ({ ...w, tree: rehash(w.tree) }))
++    expect(readCall('discord', windows).speaking).toEqual(['ravi_k 🎧'])
++  })
++
++  it('my voice channel open on screen (its row selected, none marked connected) is still the call, by the name the panel gives it', () => {
++    const people = ['Alex', 'Dana Smith', 'ravi_k 🎧']
++    const open = discordChannel('Lounge', people.map((p) => discordUser(p, p === 'Dana Smith')), false, true)
++    expect(readCall('discord', discordWindows({ channels: [quiet, open] })!)).toEqual({ speaking: ['Dana Smith'], participants: people, me: 'Alex' })
++    // a voice channel only looked at while connected to another: the panel names Lounge, not this one
++    const nobody = { speaking: [], participants: [], me: null }
++    for (const other of ['Quiet room', 'Lounge 2']) expect(readCall('discord', discordWindows({ channels: [discordChannel(other, [discordUser('Mina', true), discordUser('Omar Haddad')], false, true)] })!)).toEqual(nobody)
++    // a row marked connected wins over a selected one
++    expect(readCall('discord', discordWindows({ channels: [discordChannel('Quiet room', [discordUser('Mina')], false, true), lounge()] })!).participants).toEqual(people)
++  })
++
++  it('my server nickname differs from my account name: me is not known, the people still are', () => {
++    expect(readCall('discord', discordWindows({ channels: [lounge()], account: 'Lex' })!)).toEqual({ speaking: [], participants: ['Alex', 'Dana Smith', 'ravi_k 🎧'], me: null })
++  })
++
++  it('reads nobody when another server or a direct message is on screen, when voice is not connected, or when a name is missing', () => {
++    const nobody = { speaking: [], participants: [], me: null }
++    // another server: its voice channels have people, none is the one I am connected to
++    expect(readCall('discord', discordWindows({ channels: [quiet] })!)).toEqual(nobody)
++    // a direct message: no voice channels at all
++    expect(readCall('discord', discordWindows({ channels: [] })!)).toEqual(nobody)
++    // looking at a server without being in voice
++    expect(readCall('discord', discordWindows({ channels: [quiet, lounge('Dana Smith')], connected: false })!)).toEqual(nobody)
++    // a person whose name can't be read: three people must never look like two
++    const nameless: AxNode = { r: 'panel', c: ['voiceUser_Kp3xQz'], k: [{ r: 'panel', c: ['username_Kp3xQz'] }] }
++    expect(readCall('discord', discordWindows({ channels: [discordChannel('Lounge', [discordUser('Alex'), discordUser('Dana Smith', true), nameless], true)] })!)).toEqual(nobody)
++  })
++
++  it('a line of the other side gets the name Discord marked while it was said, and the log keeps names out', () => {
++    const s = setup({ app: 'Discord', myNames: [] })
++    s.start()
++    expect(s.watched).toEqual([['discord.exe']])
++    s.audio(0, 1_005_100)
++    for (let t = 1_006_000; t < 1_014_000; t += 500) s.emit({ t, app: 'discord.exe', windows: discordWindows({ channels: [quiet, lounge(t < 1_010_000 ? 'Dana Smith' : 'ravi_k 🎧')] }) })
++    expect(s.hook.nameFor(s.m.id, 1500, 4000)).toBe('Dana Smith')
++    expect(s.hook.nameFor(s.m.id, 6000, 8000)).toBe('ravi_k 🎧')
++    expect(s.logs.join('\n')).toContain('discord talking 1 of 3, me known')
++    expect(s.logs.join('\n')).not.toMatch(/Dana|ravi|Mina|Lounge|Book Club|see you/)
+   })
+ })
+ 
+diff --git a/app/test/exportNotes.test.ts b/app/test/exportNotes.test.ts
+index b60c559c..f7b10e1a 100644
+--- a/app/test/exportNotes.test.ts
++++ b/app/test/exportNotes.test.ts
+@@ -1,7 +1,7 @@
+ import { describe, expect, it } from 'vitest'
+-import { fileNameFor, shareTarget, toClipboard, toMarkdownFile, toPlainText, transcriptDoc } from '../src/shared/exportNotes'
++import { fileNameFor, selectionChatText, shareTarget, toChatText, toClipboard, toMarkdownFile, toPlainText, transcriptDoc } from '../src/shared/exportNotes'
+ import { language, setLanguage } from '../src/shared/i18n'
+-import { docToMd } from '../src/shared/markdown'
++import { docToMd, mdToDoc } from '../src/shared/markdown'
+ import type { Meeting, Segment } from '../src/shared/types'
+ 
+ const md = '## Plan\n- **Maya:** send it\n  - *soon*, see [doc](https://x.io)\n- <mine>my own line</mine>\n1. first\n2. second'
+@@ -15,6 +15,29 @@ describe('toPlainText', () => {
+   })
+ })
+ 
++describe('Markdown as the plain text, for a chat app (Discord)', () => {
++  it('keeps headings, nested bullets, bold and links, one line each with no blank ones, and drops the person\'s-own marks', () => {
++    expect(toChatText(md)).toBe('## Plan\n- **Maya:** send it\n  - *soon*, see [doc](https://x.io)\n- my own line\n1. first\n2. second')
++    expect(toClipboard(md, false, { chat: true }).text).toBe(toChatText(md))
++    // the HTML beside it is the same as ever
++    expect(toClipboard(md, false, { chat: true }).html).toBe(toClipboard(md).html)
++  })
++  it('a link that is not a web or mail address is just its words, and a bare address stays bare', () => {
++    expect(toChatText('[x](javascript:run) and [https://x.io](https://x.io)')).toBe('x and https://x.io')
++  })
++  it('a selection copied out of the editor: its blocks as Markdown; inside one paragraph or heading, left to the editor', () => {
++    const blocks = mdToDoc('## Plan\n- **Maya:** send it\n  - soon\n\nDone.').content!
++    expect(selectionChatText(blocks)).toBe('## Plan\n- **Maya:** send it\n  - soon\n\nDone.')
++    // part of a list alone is still a list
++    expect(selectionChatText(blocks.slice(1, 2))).toBe('- **Maya:** send it\n  - soon')
++    expect(selectionChatText(blocks.slice(0, 1))).toBeNull()
++    // words inside one bullet come with the list around them
++    expect(selectionChatText(mdToDoc('- goes live').content!)).toBeNull()
++    expect(selectionChatText([])).toBeNull()
++    expect(selectionChatText(null)).toBeNull()
++  })
++})
++
+ describe('toClipboard', () => {
+   const { text, html } = toClipboard(md)
+   it('gives the plain text next to the HTML', () => expect(text).toBe(toPlainText(md)))
+diff --git a/app/test/share.test.ts b/app/test/share.test.ts
+index 61f3a98a..f207452b 100644
+--- a/app/test/share.test.ts
++++ b/app/test/share.test.ts
+@@ -91,7 +91,8 @@ describe('share:copy', () => {
+     includeCredit = on
+     store.notes = () => ({ mine: 'my line', enhanced: '## Plan', edited: true })
+     expect(await call('share:copy', 'm', 'notes', 'enhanced')).toBe('copied')
+-    expect(written.at(-1)!['text/plain']).toBe(on ? 'Plan\n\nRecorded with Yogurt · yogurt.so' : 'Plan')
++    // the notes' plain text is their Markdown, for the chat apps that read it (exportNotes.ts)
++    expect(written.at(-1)!['text/plain']).toBe(on ? '## Plan\n\nRecorded with Yogurt · yogurt.so' : '## Plan')
+     if (on) {
+       expect(written.at(-1)!['text/html']).toMatch(/^<h2>Plan<\/h2><p[^>]*><small>Recorded with <a href="https:\/\/yogurt\.so"[^>]*>Yogurt<\/a> · yogurt\.so<\/small><\/p>$/)
+     } else {
+diff --git a/app/test/voicesPass.test.ts b/app/test/voicesPass.test.ts
+index 7bda3c30..9b3d8ef8 100644
+--- a/app/test/voicesPass.test.ts
++++ b/app/test/voicesPass.test.ts
+@@ -63,13 +63,27 @@ describe('telling the voices of a finished meeting apart', () => {
+     expect(s.asked[0]).toMatchObject({ file: '/meetings/them.ogg', helper: '/bin/yogurt-audio', embedding: '/models/voices/voice.onnx' })
+   })
+   // on call audio one voice can sound like two: numbering the lines the call app didn't name put Speaker 1 and Speaker 2
+-  // beside people it had named. A call that names people is left to its names.
+-  it('on a call where the call app named someone, nothing is told apart: the lines with no name stay as they are', async () => {
++  // beside people it had named. A call that names people gets no numbers.
++  it('on a call where the call app named someone, no voice gets a number: the lines with no name stay as they are', async () => {
+     const s = setup({ speakers: ['Priya Nair', null, null, null] })
+     await s.voices.run(s.m.id)
+-    expect(s.asked).toEqual([])
+     expect(s.them()).toEqual(['Priya Nair', null, null, null])
+     expect(s.changed).toEqual([])
++    expect(s.passed.get(s.m.id)).toBe(VOICES_VERSION)
++  })
++  // the call app's window was out of sight for part of the call (Discord with another chat on screen): the lines said
++  // then have no name, and the voice that said the named ones gives them theirs
++  it('on a call the call app named for a part, the rest gets those names by voice, and never a number', async () => {
++    // two voices in turn: Priya has three named lines and Omar three, then four lines with no name
++    const s = setup({ speakers: ['Priya Nair', 'Omar Haddad', 'Priya Nair', 'Omar Haddad', 'Priya Nair', 'Omar Haddad', null, null, null, null] })
++    await s.voices.run(s.m.id)
++    expect(s.them().slice(6)).toEqual(['Priya Nair', 'Omar Haddad', 'Priya Nair', 'Omar Haddad'])
++    expect(s.changed).toEqual([s.m.id])
++    expect(s.logs.at(-1)).toMatch(/4 of 10 lines of the other side named.*only its names were carried over, by voice/)
++    // a third voice the call app never named stays Them beside them
++    const third = setup({ speakers: ['Priya Nair', null, 'Priya Nair', null, 'Priya Nair', null, null], tellApart: async (r) => ({ turns: r.spans.map((x, i) => ({ ...x, voice: i === 6 ? 0 : i % 2 ? 1 : 0 })), voices: 2 }) })
++    await third.voices.run(third.m.id)
++    expect(third.them()).toEqual(['Priya Nair', null, 'Priya Nair', null, 'Priya Nair', null, 'Priya Nair'])
+   })
+   it('and when the call app names someone while the voices are being told apart, nothing is labeled', async () => {
+     let late!: () => void
+@@ -224,10 +238,9 @@ describe('a meeting told apart by an older pass gets its leftover lines filled i
+     expect(s.mic()).toEqual(['Speaker 1', 'Speaker 2', 'me'])
+     expect(s.passed.get(s.m.id)).toBe(VOICES_VERSION)
+   })
+-  it("a call the call app named people on is left alone, numbers from an older pass and all", async () => {
+-    const s = await redone({ speakers: ['Priya Nair', 'Speaker 5', null, 'Speaker 5', null, 'Priya Nair'] }, voices([1, 0, 0, 0, 1, 1]))
+-    expect(s.asked).toEqual([])
+-    expect(s.them()).toEqual(['Priya Nair', 'Speaker 5', null, 'Speaker 5', null, 'Priya Nair'])
++  it("a call the call app named people on keeps what it has, numbers from an older pass and all: a number is not spread", async () => {
++    const s = await redone({ speakers: ['Priya Nair', 'Speaker 5', null, 'Speaker 5', 'Speaker 5', 'Priya Nair'] }, voices([1, 0, 0, 0, 0, 1]))
++    expect(s.them()).toEqual(['Priya Nair', 'Speaker 5', null, 'Speaker 5', 'Speaker 5', 'Priya Nair'])
+   })
+   it('not while its recording is gone, and one told apart by this pass is left alone', async () => {
+     const gone = setup({ room: ['Speaker 1', 'Speaker 2', 'me'], audio: () => null })

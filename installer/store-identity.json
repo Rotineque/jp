@@ -1,0 +1,7 @@
+{
+  "_": "Copy these from Partner Center > your app > Product identity. The values below are placeholders that only work for testing.",
+  "name": "JPTest.JP",
+  "publisher": "CN=JP Test",
+  "publisherDisplay": "JP Test",
+  "display": "JP"
+}

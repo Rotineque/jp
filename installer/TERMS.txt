@@ -1,0 +1,23 @@
+JP: what you should know before you install
+
+What JP does
+JP reads public job boards, asks Claude (Anthropic's AI) how well each job fits you, and makes CVs and letters from statements you confirmed. It fills application forms in your browser. It never presses Submit, never signs in for you, and never opens LinkedIn.
+
+What leaves your PC
+- Your CV, your preferences and the job posts you choose to score go to Anthropic under your own account and API key. Anthropic's terms and privacy policy apply to that.
+- Requests for jobs go to public job boards. They do not carry your name.
+- An application goes to the employer only when you press Submit.
+JP has no server. Its makers receive nothing from you.
+
+What it costs
+Anthropic charges your account for what JP asks Claude. JP shows an estimate before it starts; the exact amount is in the Anthropic Console, where you can also set a spending limit.
+
+Your responsibility
+- Read every CV, letter and answer before you send it. AI makes mistakes, and what you send is your statement.
+- JP Notes can record calls. In many places you need everyone's agreement first. Asking, and following the law, is up to you.
+
+No warranty
+JP is provided as is, without warranty of any kind. To the extent the law allows, its makers are not liable for damage from using it, including missed or rejected applications. Rights you have as a consumer that cannot be limited are not affected.
+
+Other people's software
+JP is not made or endorsed by Anthropic. JP Notes is a modified version of Yogurt, copyright 2026 Frigade, under the MIT licence; it is not made or endorsed by Frigade. The licences of all included software are in the "licenses" folders where JP is installed.

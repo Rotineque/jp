@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>JP</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app" aria-busy="true"><p class="boot">Opening JP…</p></div>
+<div id="task" role="status" aria-live="polite" hidden></div>
+<div id="toast" role="alert" hidden></div>
+<dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+<script src="app.js"></script>
+</body>
+</html>

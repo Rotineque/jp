@@ -1,0 +1,31 @@
+# Employers every new user follows: large companies whose job boards are public feeds. Users add their own in the app.
+companies:
+  - {name: Adyen, ats: greenhouse, token: adyen}
+  - {name: Airbnb, ats: greenhouse, token: airbnb}
+  - {name: Asana, ats: greenhouse, token: asana}
+  - {name: Canonical, ats: greenhouse, token: canonical}
+  - {name: Cloudflare, ats: greenhouse, token: cloudflare}
+  - {name: Databricks, ats: greenhouse, token: databricks}
+  - {name: Datadog, ats: greenhouse, token: datadog}
+  - {name: Elastic, ats: greenhouse, token: elastic}
+  - {name: Figma, ats: greenhouse, token: figma}
+  - {name: GitLab, ats: greenhouse, token: gitlab}
+  - {name: Grafana Labs, ats: greenhouse, token: grafanalabs}
+  - {name: HelloFresh, ats: greenhouse, token: hellofresh}
+  - {name: Intercom, ats: greenhouse, token: intercom}
+  - {name: MongoDB, ats: greenhouse, token: mongodb}
+  - {name: N26, ats: greenhouse, token: n26}
+  - {name: Okta, ats: greenhouse, token: okta}
+  - {name: Samsara, ats: greenhouse, token: samsara}
+  - {name: Stripe, ats: greenhouse, token: stripe}
+  - {name: Toast, ats: greenhouse, token: toast}
+  - {name: Twilio, ats: greenhouse, token: twilio}
+  - {name: Verkada, ats: greenhouse, token: verkada}
+  - {name: Palantir, ats: lever, token: palantir}
+  - {name: Veeva Systems, ats: lever, token: veeva}
+  - {name: ElevenLabs, ats: ashby, token: elevenlabs}
+  - {name: Linear, ats: ashby, token: linear}
+  - {name: Notion, ats: ashby, token: notion}
+  - {name: OpenAI, ats: ashby, token: openai}
+  - {name: Ramp, ats: ashby, token: ramp}
+  - {name: Synthesia, ats: ashby, token: synthesia}
